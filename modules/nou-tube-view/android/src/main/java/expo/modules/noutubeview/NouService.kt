@@ -68,6 +68,33 @@ class NouService : Service() {
     if (intent != null) {
       MediaButtonReceiver.handleIntent(mediaSession, intent)
     }
+    // MediaButtonReceiver starts this service with startForegroundService()
+    // (e.g. a headset or car button pressed after the process died), and that
+    // contract kills the process with ForegroundServiceDidNotStartInTimeException
+    // unless startForeground() is called promptly. Honor it in every state.
+    if (mediaSession != null) {
+      ensureForeground(force = true)
+    } else {
+      // Cold start from a media button: there is nothing to play until the
+      // activity binds and the WebView spins up. Satisfy the contract, then go
+      // away quietly.
+      try {
+        ensureNotificationManager()
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+          .setSmallIcon(R.drawable.icon)
+          .setContentTitle("NouTube")
+          .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+          startForeground(NOTIFICATION_ID, notification)
+        }
+      } catch (e: Exception) {
+        nouController.log("bootstrap startForeground failed: ${e.message}")
+      }
+      stopForeground(STOP_FOREGROUND_REMOVE)
+      stopSelf(startId)
+    }
     // Never restart a dead process just for this service: without the activity
     // and its WebView there is nothing to play. While the activity lives, its
     // BIND_AUTO_CREATE binding recreates the service on demand anyway.
@@ -253,12 +280,12 @@ class NouService : Service() {
   // ends up shooting the WebView renderer mid-playback (#309, #146, #206).
   // The demotion happens without any callback, so while playback is running,
   // re-assert the foreground state at least once a minute.
-  private fun ensureForeground() {
+  private fun ensureForeground(force: Boolean = false) {
     if (mediaSession == null) {
       return
     }
     val now = SystemClock.elapsedRealtime()
-    if (now - lastForegroundAssertMs < FOREGROUND_REASSERT_INTERVAL_MS) {
+    if (!force && now - lastForegroundAssertMs < FOREGROUND_REASSERT_INTERVAL_MS) {
       return
     }
     lastForegroundAssertMs = now
